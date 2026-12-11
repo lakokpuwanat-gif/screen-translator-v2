@@ -2,7 +2,6 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.INTERNET" />
-    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
@@ -10,15 +9,14 @@
 
     <application
         android:allowBackup="true"
-        android:icon="@android:drawable/ic_menu_search"
-        android:label="Screen Translator V2"
+        android:icon="@android:drawable/sym_def_app_icon"
+        android:label="Screen Translator"
         android:supportsRtl="true"
-        android:theme="@style/Theme.AppCompat.NoActionBar">
+        android:theme="@android:style/Theme.Material.NoActionBar">
 
         <activity
             android:name=".MainActivity"
-            android:exported="true"
-            android:configChanges="orientation|screenSize|keyboardHidden">
+            android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -27,8 +25,9 @@
 
         <service
             android:name=".ScreenTranslatorService"
+            android:enabled="true"
             android:exported="false"
             android:foregroundServiceType="mediaProjection" />
-    </application>
 
+    </application>
 </manifest>
