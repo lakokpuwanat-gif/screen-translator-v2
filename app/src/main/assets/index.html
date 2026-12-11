@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Screen Translator V2</title>
+  <style>
+    :root {
+      --bg: #0b1120;
+      --card: #162033;
+      --accent: #38bdf8;
+      --danger: #ef4444;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+    }
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body {
+      margin: 0;
+      padding: 16px;
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+    }
+    .container {
+      max-width: 480px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .card {
+      background: var(--card);
+      border-radius: 16px;
+      padding: 16px;
+      box-shadow: 0 4px 18px rgba(0, 0, 0, 0.35);
+    }
+    h1 {
+      font-size: 1.18rem;
+      margin: 0 0 6px 0;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .badge {
+      font-size: 0.72rem;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: rgba(56, 189, 248, 0.16);
+      color: var(--accent);
+      font-weight: 700;
+    }
+    p.desc {
+      margin: 0;
+      font-size: 0.85rem;
+      color: var(--muted);
+      line-height: 1.5;
+    }
+    .control-group {
+      margin-top: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    label {
+      font-size: 0.85rem;
+      color: #cbd5e1;
+      display: flex;
+      justify-content: space-between;
+    }
+    select, input[type="range"] {
+      width: 100%;
+      accent-color: var(--accent);
+    }
+    select {
+      background: #0b1120;
+      color: var(--text);
+      border: 1px solid #334155;
+      padding: 10px;
+      border-radius: 10px;
+      font-size: 0.9rem;
+    }
+    .btn {
+      width: 100%;
+      padding: 15px;
+      border: none;
+      border-radius: 12px;
+      font-size: 1rem;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .btn-primary { background: var(--accent); color: #0b1120; }
+    .btn-danger { background: var(--danger); color: #ffffff; }
+    .status-log {
+      font-size: 0.82rem;
+      color: #cbd5e1;
+      background: #090e1a;
+      padding: 12px;
+      border-radius: 10px;
+      line-height: 1.55;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="card">
+      <h1>
+        <span>แปลทั้งหน้าจอ (แทนที่จุดเดิม)</span>
+        <span class="badge">V2 In-Place</span>
+      </h1>
+      <p class="desc">
+        สแกนข้อความภาษาอังกฤษทุกจุดบนหน้าจอ แล้วแปลเป็นไทยวางทับตำแหน่งเดิมทันที แตะทะลุลงแอปและเกมได้ 100%
+      </p>
+    </div>
+
+    <div class="card">
+      <div class="control-group" style="margin-top:0;">
+        <label>โหมดการทำงาน</label>
+        <select id="modeSelect">
+          <option value="tap">โหมดแตะแปลทันที (แนะนำ — ไม่กระพริบ)</option>
+          <option value="auto">โหมดแปลอัตโนมัติต่อเนื่อง</option>
+        </select>
+      </div>
+
+      <div class="control-group">
+        <label>สีพื้นหลังคำแปลที่ทับข้อความเดิม</label>
+        <select id="bgStyleSelect">
+          <option value="auto">เนียนกลืนพื้นหลังเดิมอัตโนมัติ (Auto-Blend)</option>
+          <option value="dark">กล่องสีดำ + ตัวอักษรสีขาว</option>
+          <option value="light">กล่องสีขาว + ตัวอักษรสีดำ</option>
+        </select>
+      </div>
+
+      <div class="control-group">
+        <label>
+          <span>ความทึบปิดทับข้อความเดิม</span>
+          <span id="opacityVal">95%</span>
+        </label>
+        <input type="range" id="opacityRange" min="60" max="100" step="5" value="95" />
+      </div>
+
+      <div class="control-group">
+        <label>
+          <span>ขนาดตัวอักษรเทียบของเดิม</span>
+          <span id="fontScaleVal">100%</span>
+        </label>
+        <input type="range" id="fontScaleRange" min="75" max="130" step="5" value="100" />
+      </div>
+
+      <div class="control-group" id="autoIntervalGroup" style="display:none;">
+        <label>
+          <span>ความถี่รีเฟรช (เฉพาะโหมดอัตโนมัติ)</span>
+          <span id="intervalVal">2.0 วินาที</span>
+        </label>
+        <input type="range" id="intervalRange" min="1200" max="5000" step="200" value="2000" />
+      </div>
+    </div>
+
+    <button id="startBtn" class="btn btn-primary">▶ เปิดปุ่มลอยแปลทั้งหน้าจอ</button>
+    <button id="stopBtn" class="btn btn-danger">■ ปิดการทำงาน</button>
+
+    <div id="statusLog" class="status-log">
+      <b>วิธีใช้แถบปุ่มลอย:</b><br>
+      • ลากตรง <b>≡</b> เพื่อย้ายตำแหน่งปุ่มลอย<br>
+      • แตะ <b>แปล</b> เพื่อแปลภาษาไทยทับตำแหน่งเดิมทั้งหน้าจอ<br>
+      • แตะ <b>✕</b> เพื่อล้างคำแปลออก / <b>กดค้าง ✕</b> เพื่อปิดแอป
+    </div>
+  </div>
+
+  <script>
+    const modeSelect = document.getElementById('modeSelect');
+    const bgStyleSelect = document.getElementById('bgStyleSelect');
+    const opacityRange = document.getElementById('opacityRange');
+    const fontScaleRange = document.getElementById('fontScaleRange');
+    const intervalRange = document.getElementById('intervalRange');
+    const autoIntervalGroup = document.getElementById('autoIntervalGroup');
+    const statusLog = document.getElementById('statusLog');
+
+    const hasBridge = typeof window.AndroidOverlay !== 'undefined';
+
+    function getConfig() {
+      return {
+        mode: modeSelect.value,
+        bgStyle: bgStyleSelect.value,
+        bgOpacity: Number(opacityRange.value) / 100,
+        fontScale: Number(fontScaleRange.value) / 100,
+        intervalMs: Number(intervalRange.value)
+      };
+    }
+
+    function updateUi() {
+      const cfg = getConfig();
+      document.getElementById('opacityVal').textContent = Math.round(cfg.bgOpacity * 100) + '%';
+      document.getElementById('fontScaleVal').textContent = Math.round(cfg.fontScale * 100) + '%';
+      document.getElementById('intervalVal').textContent = (cfg.intervalMs / 1000).toFixed(1) + ' วินาที';
+      autoIntervalGroup.style.display = cfg.mode === 'auto' ? 'flex' : 'none';
+
+      if (hasBridge && window.AndroidOverlay.updateConfig) {
+        window.AndroidOverlay.updateConfig(JSON.stringify(cfg));
+      }
+    }
+
+    [modeSelect, bgStyleSelect, opacityRange, fontScaleRange, intervalRange].forEach(el => {
+      el.addEventListener('input', updateUi);
+    });
+
+    document.getElementById('startBtn').addEventListener('click', () => {
+      if (hasBridge) {
+        statusLog.textContent = 'กำลังตรวจสอบสิทธิ์และเปิดปุ่มลอย...';
+        window.AndroidOverlay.startOverlay(JSON.stringify(getConfig()));
+      } else {
+        statusLog.textContent = 'กรุณาเปิดใช้งานผ่านแอป APK บน Android';
+      }
+    });
+
+    document.getElementById('stopBtn').addEventListener('click', () => {
+      if (hasBridge) {
+        window.AndroidOverlay.stopOverlay();
+        statusLog.textContent = 'ปิดระบบแปลทั้งหน้าจอแล้ว';
+      }
+    });
+
+    window.onNativeStatus = function(msg) {
+      statusLog.textContent = msg;
+    };
+
+    updateUi();
+  </script>
+</body>
+</html>
