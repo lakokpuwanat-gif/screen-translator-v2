@@ -483,3 +483,187 @@ class ScreenTranslatorService : Service() {
                     }
                 }
                 .addOnCompleteListener {
+                    if (remaining.decrementAndGet() == 0) {
+                        val finalBlocks = results.filterNotNull()
+                        mainHandler.post {
+                            overlayView?.updateBlocks(finalBlocks)
+                        }
+                        finishScan()
+                    }
+                }
+        }
+    }
+
+    private fun resolveBlockColors(bitmap: Bitmap, box: Rect): Pair<Int, Int> {
+        val alpha = (bgOpacity * 255f).roundToInt().coerceIn(0, 255)
+        if (bgStyle == "dark") {
+            return Color.argb(alpha, 15, 23, 42) to Color.WHITE
+        }
+        if (bgStyle == "light") {
+            return Color.argb(alpha, 248, 250, 252) to Color.parseColor("#0F172A")
+        }
+        if (bitmap.width <= 0 || bitmap.height <= 0) {
+            return Color.argb(alpha, 15, 23, 42) to Color.WHITE
+        }
+        return try {
+            val left = (box.left - 2).coerceIn(0, bitmap.width - 1)
+            val right = (box.right + 2).coerceIn(0, bitmap.width - 1)
+            val top = (box.top - 2).coerceIn(0, bitmap.height - 1)
+            val bottom = (box.bottom + 2).coerceIn(0, bitmap.height - 1)
+            val points = listOf(
+                left to top,
+                right to top,
+                left to bottom,
+                right to bottom,
+                ((left + right) / 2) to top,
+                ((left + right) / 2) to bottom
+            )
+            var rSum = 0
+            var gSum = 0
+            var bSum = 0
+            for ((px, py) in points) {
+                val pixel = bitmap.getPixel(px, py)
+                rSum += Color.red(pixel)
+                gSum += Color.green(pixel)
+                bSum += Color.blue(pixel)
+            }
+            val count = points.size
+            val r = rSum / count
+            val g = gSum / count
+            val b = bSum / count
+            val luminance = 0.299 * r + 0.587 * g + 0.114 * b
+            val bg = Color.argb(alpha, r, g, b)
+            val fg = if (luminance > 140.0) Color.parseColor("#0F172A") else Color.WHITE
+            bg to fg
+        } catch (_: Exception) {
+            Color.argb(alpha, 15, 23, 42) to Color.WHITE
+        }
+    }
+
+    private fun restoreOverlayVisibility() {
+        mainHandler.post { overlayView?.visibility = View.VISIBLE }
+    }
+
+    private fun finishScan() {
+        isScanning.set(false)
+        updateActionButtonLabel(false)
+    }
+
+    private fun releaseCaptureResources() {
+        try { virtualDisplay?.release() } catch (_: Exception) {}
+        virtualDisplay = null
+        try { imageReader?.close() } catch (_: Exception) {}
+        imageReader = null
+        try { mediaProjection?.stop() } catch (_: Exception) {}
+        mediaProjection = null
+    }
+
+    override fun onDestroy() {
+        isRunning = false
+        mainHandler.removeCallbacksAndMessages(null)
+        releaseCaptureResources()
+        overlayView?.let { try { windowManager.removeView(it) } catch (_: Exception) {} }
+        overlayView = null
+        controlBarView?.let { try { windowManager.removeView(it) } catch (_: Exception) {} }
+        controlBarView = null
+        actionButton = null
+        try { textRecognizer?.close() } catch (_: Exception) {}
+        textRecognizer = null
+        try { translator?.close() } catch (_: Exception) {}
+        translator = null
+        try { captureThread?.quitSafely() } catch (_: Exception) {}
+        captureThread = null
+        captureHandler = null
+        super.onDestroy()
+    }
+
+    private fun toast(message: String) {
+        mainHandler.post { Toast.makeText(this, message, Toast.LENGTH_SHORT).show() }
+    }
+
+    private fun dp(value: Int): Int {
+        return (value * resources.displayMetrics.density).roundToInt()
+    }
+
+    private inner class InPlaceOverlayView(context: Context) : View(context) {
+        private val blocks = mutableListOf<TranslatedBlock>()
+        private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+        private val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
+        private val drawRect = RectF()
+
+        var fontScaleFactor: Float = 1.0f
+            set(value) {
+                field = value
+                invalidate()
+            }
+
+        fun updateBlocks(newBlocks: List<TranslatedBlock>) {
+            blocks.clear()
+            blocks.addAll(newBlocks)
+            invalidate()
+        }
+
+        fun clearBlocks() {
+            if (blocks.isEmpty()) return
+            blocks.clear()
+            invalidate()
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            if (blocks.isEmpty()) return
+
+            val pad = dp(4).toFloat()
+            val radius = dp(6).toFloat()
+            val minTextPx = dp(9).toFloat()
+            val maxTextPx = dp(26).toFloat()
+
+            for (block in blocks) {
+                drawRect.set(
+                    (block.screenRect.left - pad).coerceAtLeast(0f),
+                    (block.screenRect.top - pad).coerceAtLeast(0f),
+                    (block.screenRect.right + pad).coerceAtMost(width.toFloat()),
+                    (block.screenRect.bottom + pad).coerceAtMost(height.toFloat())
+                )
+                val availW = (drawRect.width() - pad * 2f).toInt().coerceAtLeast(1)
+                val availH = (drawRect.height() - pad * 2f).coerceAtLeast(1f)
+
+                bgPaint.color = block.bgColor
+                canvas.drawRoundRect(drawRect, radius, radius, bgPaint)
+
+                textPaint.color = block.textColor
+                var sizePx = ((block.screenRect.height() / block.lineCount.coerceAtLeast(1)) * 0.72f * fontScaleFactor)
+                    .coerceIn(minTextPx, maxTextPx)
+                textPaint.textSize = sizePx
+
+                var layout = buildStaticLayout(block.thaiText, textPaint, availW)
+                while (layout.height > availH && sizePx > minTextPx) {
+                    sizePx = (sizePx - dp(1).toFloat()).coerceAtLeast(minTextPx)
+                    textPaint.textSize = sizePx
+                    layout = buildStaticLayout(block.thaiText, textPaint, availW)
+                }
+
+                canvas.save()
+                canvas.clipRect(drawRect)
+                val offsetY = drawRect.top + pad + ((availH - layout.height).coerceAtLeast(0f) / 2f)
+                canvas.translate(drawRect.left + pad, offsetY)
+                layout.draw(canvas)
+                canvas.restore()
+            }
+        }
+
+        private fun buildStaticLayout(text: String, paint: TextPaint, width: Int): StaticLayout {
+            val safeWidth = width.coerceAtLeast(1)
+            return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                StaticLayout.Builder.obtain(text, 0, text.length, paint, safeWidth)
+                    .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                    .setLineSpacing(0f, 1.05f)
+                    .setIncludePad(false)
+                    .build()
+            } else {
+                @Suppress("DEPRECATION")
+                StaticLayout(text, paint, safeWidth, Layout.Alignment.ALIGN_NORMAL, 1.05f, 0f, false)
+            }
+        }
+    }
+}
