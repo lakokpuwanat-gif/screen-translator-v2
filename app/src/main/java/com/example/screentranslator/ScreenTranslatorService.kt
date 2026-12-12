@@ -30,6 +30,7 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.IBinder
 import android.os.Looper
+import android.os.SystemClock
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
@@ -75,13 +76,171 @@ class ScreenTranslatorService : Service() {
         private const val CHANNEL_ID = "screen_translator_v2_channel"
         private const val NOTIFICATION_ID = 2001
         private const val GRID_SIZE = 24
+        private const val MIN_CLEAN_CAPTURE_GAP_MS = 220L
 
         @Volatile
         var isRunning: Boolean = false
 
         private val ENGLISH_ANY_REGEX = Regex("[A-Za-z]")
         private val ENGLISH_WORD_REGEX = Regex("[A-Za-z]+")
+        private val MULTI_SPACE_REGEX = Regex("\\s{2,}")
+        private val SPACE_BEFORE_PUNCT_REGEX = Regex("\\s+([.,!?:;])")
 
+        // แปลวลี/สำนวนสั้นที่พบบ่อยในเกม มังงะ และแอป ให้เป็นภาษาไทยธรรมชาติทันที
+        private val EXACT_PHRASE_THAI = mapOf(
+            "no way" to "ไม่มีทางเลย",
+            "hold on" to "เดี๋ยวก่อน",
+            "hang on" to "รอแป๊บนะ",
+            "wait a sec" to "รอแป๊บหนึ่ง",
+            "wait a second" to "รอสักครู่",
+            "never mind" to "ช่างเถอะ",
+            "nevermind" to "ช่างเถอะ",
+            "come on" to "เอาหน่า",
+            "watch out" to "ระวัง!",
+            "look out" to "ระวัง!",
+            "calm down" to "ใจเย็นๆ",
+            "give up" to "ยอมแพ้",
+            "cheer up" to "สู้ๆ นะ",
+            "take care" to "ดูแลตัวเองนะ",
+            "my bad" to "โทษที พลาดเอง",
+            "no worries" to "ไม่เป็นไรเลย",
+            "no problem" to "ไม่มีปัญหา",
+            "up to you" to "แล้วแต่เลย",
+            "make sense" to "ฟังดูมีเหตุผล",
+            "makes sense" to "ฟังดูมีเหตุผล",
+            "are you kidding me" to "ล้อเล่นใช่ไหมเนี่ย",
+            "you kidding me" to "ล้อเล่นใช่ไหมเนี่ย",
+            "what the hell" to "อะไรกันเนี่ย",
+            "what the heck" to "อะไรกันเนี่ย",
+            "piece of cake" to "ง่ายนิดเดียว",
+            "let's go" to "ลุยเลย!",
+            "lets go" to "ลุยเลย!",
+            "good luck" to "ขอให้โชคดี",
+            "game over" to "จบเกม",
+            "level up" to "เลเวลอัป!",
+            "critical hit" to "โจมตีติดคริ!",
+            "out of stock" to "สินค้าหมด",
+            "sold out" to "ขายหมดแล้ว",
+            "try again" to "ลองใหม่อีกครั้ง",
+            "check it out" to "ลองดูสิ",
+            "so far so good" to "ตอนนี้ยังไปได้ดี",
+            "fair enough" to "ก็สมเหตุสมผลดี",
+            "just in case" to "เผื่อเอาไว้ก่อน",
+            "for real" to "เอาจริงดิ",
+            "by the way" to "ว่าแต่...",
+            "see ya" to "ไว้เจอกันนะ",
+            "see you" to "ไว้เจอกันนะ",
+            "got it" to "เข้าใจแล้ว",
+            "gotcha" to "เข้าใจแล้ว",
+            "sign in" to "เข้าสู่ระบบ",
+            "log in" to "เข้าสู่ระบบ",
+            "sign out" to "ออกจากระบบ",
+            "log out" to "ออกจากระบบ",
+            "sign up" to "สมัครสมาชิก",
+            "tap to continue" to "แตะเพื่อดำเนินการต่อ",
+            "click to continue" to "กดเพื่อดำเนินการต่อ",
+            "press any key" to "กดปุ่มใดก็ได้",
+            "not enough" to "ไม่เพียงพอ",
+            "insufficient funds" to "ยอดเงินไม่พอ",
+            "connection lost" to "การเชื่อมต่อขาดหาย",
+            "network error" to "เครือข่ายมีปัญหา",
+            "are you sure" to "แน่ใจไหม?",
+            "of course" to "แน่นอนอยู่แล้ว",
+            "shut up" to "หุบปากไปเลย",
+            "leave me alone" to "ปล่อยฉันอยู่คนเดียว",
+            "i don't care" to "ฉันไม่สน",
+            "i dont care" to "ฉันไม่สน",
+            "who cares" to "ใครจะไปสน"
+        )
+
+        // แปลงสำนวน คำย่อ และคำสแลงในประโยคยาวให้เป็นภาษาอังกฤษเข้าใจง่ายก่อนส่งแปล
+        private val IDIOM_SIMPLIFY_RULES: List<Pair<Regex, String>> = listOf(
+            Regex("\\bgonna\\b", RegexOption.IGNORE_CASE) to "going to",
+            Regex("\\bwanna\\b", RegexOption.IGNORE_CASE) to "want to",
+            Regex("\\bgotta\\b", RegexOption.IGNORE_CASE) to "have to",
+            Regex("\\bdunno\\b", RegexOption.IGNORE_CASE) to "do not know",
+            Regex("\\blemme\\b", RegexOption.IGNORE_CASE) to "let me",
+            Regex("\\bgimme\\b", RegexOption.IGNORE_CASE) to "give me",
+            Regex("\\bkinda\\b", RegexOption.IGNORE_CASE) to "somewhat",
+            Regex("\\bsorta\\b", RegexOption.IGNORE_CASE) to "somewhat",
+            Regex("\\bain't\\b", RegexOption.IGNORE_CASE) to "is not",
+            Regex("\\by'all\\b", RegexOption.IGNORE_CASE) to "you all",
+            Regex("\\bidk\\b", RegexOption.IGNORE_CASE) to "I do not know",
+            Regex("\\btbh\\b", RegexOption.IGNORE_CASE) to "to be honest",
+            Regex("\\bimo\\b", RegexOption.IGNORE_CASE) to "in my opinion",
+            Regex("\\bbtw\\b", RegexOption.IGNORE_CASE) to "by the way",
+            Regex("\\basap\\b", RegexOption.IGNORE_CASE) to "as soon as possible",
+            Regex("\\bfyi\\b", RegexOption.IGNORE_CASE) to "for your information",
+            Regex("\\bbrb\\b", RegexOption.IGNORE_CASE) to "be right back",
+            Regex("\\bpiece of cake\\b", RegexOption.IGNORE_CASE) to "very easy",
+            Regex("\\bbreak a leg\\b", RegexOption.IGNORE_CASE) to "good luck",
+            Regex("\\bout of the blue\\b", RegexOption.IGNORE_CASE) to "suddenly",
+            Regex("\\bonce in a blue moon\\b", RegexOption.IGNORE_CASE) to "very rarely",
+            Regex("\\bunder the weather\\b", RegexOption.IGNORE_CASE) to "feeling sick",
+            Regex("\\bcall it a day\\b", RegexOption.IGNORE_CASE) to "stop working for today",
+            Regex("\\bcost an arm and a leg\\b", RegexOption.IGNORE_CASE) to "very expensive",
+            Regex("\\bspill the beans\\b", RegexOption.IGNORE_CASE) to "tell the secret",
+            Regex("\\bbite the bullet\\b", RegexOption.IGNORE_CASE) to "accept the hard situation",
+            Regex("\\bget out of hand\\b", RegexOption.IGNORE_CASE) to "get out of control",
+            Regex("\\bon the same page\\b", RegexOption.IGNORE_CASE) to "understanding the same thing",
+            Regex("\\bhang in there\\b", RegexOption.IGNORE_CASE) to "do not give up",
+            Regex("\\blong story short\\b", RegexOption.IGNORE_CASE) to "in short",
+            Regex("\\bin a nutshell\\b", RegexOption.IGNORE_CASE) to "in summary",
+            Regex("\\bat the end of the day\\b", RegexOption.IGNORE_CASE) to "ultimately",
+            Regex("\\bfigure out\\b", RegexOption.IGNORE_CASE) to "understand and solve",
+            Regex("\\bfigured out\\b", RegexOption.IGNORE_CASE) to "understood and solved",
+            Regex("\\bfiguring out\\b", RegexOption.IGNORE_CASE) to "trying to understand",
+            Regex("\\bmake sense\\b", RegexOption.IGNORE_CASE) to "be reasonable",
+            Regex("\\bmakes sense\\b", RegexOption.IGNORE_CASE) to "is reasonable",
+            Regex("\\bmade sense\\b", RegexOption.IGNORE_CASE) to "was reasonable",
+            Regex("\\bhold on\\b", RegexOption.IGNORE_CASE) to "wait a moment",
+            Regex("\\bhang on\\b", RegexOption.IGNORE_CASE) to "wait a moment",
+            Regex("\\bwatch out\\b", RegexOption.IGNORE_CASE) to "be careful",
+            Regex("\\blook out\\b", RegexOption.IGNORE_CASE) to "be careful",
+            Regex("\\bgive up\\b", RegexOption.IGNORE_CASE) to "quit trying",
+            Regex("\\bgave up\\b", RegexOption.IGNORE_CASE) to "quit trying",
+            Regex("\\brun out of\\b", RegexOption.IGNORE_CASE) to "have no more",
+            Regex("\\bran out of\\b", RegexOption.IGNORE_CASE) to "had no more",
+            Regex("\\bend up\\b", RegexOption.IGNORE_CASE) to "finally become",
+            Regex("\\bended up\\b", RegexOption.IGNORE_CASE) to "finally became",
+            Regex("\\bfreak out\\b", RegexOption.IGNORE_CASE) to "panic",
+            Regex("\\bfreaking out\\b", RegexOption.IGNORE_CASE) to "panicking",
+            Regex("\\bcalm down\\b", RegexOption.IGNORE_CASE) to "relax",
+            Regex("\\bwhat the hell\\b", RegexOption.IGNORE_CASE) to "what is happening",
+            Regex("\\bwhat the heck\\b", RegexOption.IGNORE_CASE) to "what is happening",
+            Regex("\\bno wonder\\b", RegexOption.IGNORE_CASE) to "it is not surprising",
+            Regex("\\bnever mind\\b", RegexOption.IGNORE_CASE) to "forget about it",
+            Regex("\\btake it easy\\b", RegexOption.IGNORE_CASE) to "relax",
+            Regex("\\bscrew up\\b", RegexOption.IGNORE_CASE) to "make a big mistake",
+            Regex("\\bscrewed up\\b", RegexOption.IGNORE_CASE) to "made a big mistake",
+            Regex("\\bmess up\\b", RegexOption.IGNORE_CASE) to "make a mistake",
+            Regex("\\bmessed up\\b", RegexOption.IGNORE_CASE) to "made a mistake",
+            Regex("\\bshow off\\b", RegexOption.IGNORE_CASE) to "boast",
+            Regex("\\bpass away\\b", RegexOption.IGNORE_CASE) to "die",
+            Regex("\\bpassed away\\b", RegexOption.IGNORE_CASE) to "died",
+            Regex("\\bback off\\b", RegexOption.IGNORE_CASE) to "step back"
+        )
+
+        // เกลาคำแปลไทยที่ ML Kit มักแปลตรงตัวเกินไปให้เป็นภาษาพูดคนไทย
+        private val THAI_POLISH_RULES: List<Pair<String, String>> = listOf(
+            "ชิ้นส่วนของเค้ก" to "ง่ายนิดเดียว",
+            "ทำลายขา" to "ขอให้โชคดี",
+            "อยู่ใต้สภาพอากาศ" to "ไม่ค่อยสบาย",
+            "หกถั่ว" to "หลุดปากบอกความลับ",
+            "กัดกระสุน" to "กัดฟันสู้",
+            "อยู่นอกมือ" to "เกินควบคุม",
+            "เรียกมันว่าวัน" to "พอแค่นี้สำหรับวันนี้",
+            "คุณกำลังล้อเล่นฉัน" to "ล้อเล่นใช่ไหมเนี่ย",
+            "ล้อเล่นกับฉัน" to "ล้อเล่นใช่ไหม",
+            "ไม่มีเหงื่อ" to "สบายมาก",
+            "มันทำให้รู้สึก" to "มันสมเหตุสมผล",
+            "ทำให้รู้สึก" to "สมเหตุสมผล",
+            "นรกอะไร" to "อะไรกันเนี่ย",
+            "อะไรในโลก" to "อะไรกันเนี่ย",
+            "ไม่เป็นไรเกี่ยวกับมัน" to "ช่างมันเถอะ"
+        )
+
+        // พจนานุกรมสำรองสำหรับคำเดี่ยว คำเกม คำแอป และคำศัพท์เฉพาะ
         private val COMMON_WORD_FALLBACK = mapOf(
             "ok" to "ตกลง",
             "yes" to "ใช่",
@@ -98,6 +257,28 @@ class ScreenTranslatorService : Service() {
             "atk" to "โจมตี",
             "def" to "ป้องกัน",
             "spd" to "ความเร็ว",
+            "crit" to "คริติคอล",
+            "critical" to "คริติคอล",
+            "dmg" to "ดาเมจ",
+            "damage" to "ดาเมจ",
+            "buff" to "บัฟเพิ่มพลัง",
+            "debuff" to "ดีบัฟลดพลัง",
+            "nerf" to "ปรับลดพลัง",
+            "cooldown" to "คูลดาวน์",
+            "stamina" to "ความอึด",
+            "stealth" to "ลอบเร้น",
+            "craft" to "คราฟต์ของ",
+            "loot" to "ของดรอป",
+            "spawn" to "จุดเกิด",
+            "respawn" to "เกิดใหม่",
+            "dungeon" to "ดันเจี้ยน",
+            "guild" to "กิลด์",
+            "boss" to "บอส",
+            "inventory" to "ช่องเก็บของ",
+            "achievement" to "ความสำเร็จ",
+            "achievements" to "ความสำเร็จ",
+            "leaderboard" to "กระดานคะแนน",
+            "tutorial" to "สอนเล่น",
             "vs" to "ปะทะ",
             "play" to "เล่น",
             "start" to "เริ่ม",
@@ -125,6 +306,12 @@ class ScreenTranslatorService : Service() {
             "map" to "แผนที่",
             "cancel" to "ยกเลิก",
             "confirm" to "ยืนยัน",
+            "submit" to "ส่งข้อมูล",
+            "apply" to "นำไปใช้",
+            "reset" to "รีเซ็ต",
+            "restore" to "กู้คืน",
+            "backup" to "สำรองข้อมูล",
+            "sync" to "ซิงค์ข้อมูล",
             "close" to "ปิด",
             "open" to "เปิด",
             "retry" to "ลองใหม่",
@@ -132,6 +319,34 @@ class ScreenTranslatorService : Service() {
             "setting" to "ตั้งค่า",
             "options" to "ตัวเลือก",
             "option" to "ตัวเลือก",
+            "default" to "ค่าเริ่มต้น",
+            "customize" to "ปรับแต่ง",
+            "performance" to "ประสิทธิภาพ",
+            "resolution" to "ความละเอียด",
+            "graphics" to "กราฟิก",
+            "sensitivity" to "ความไว",
+            "language" to "ภาษา",
+            "audio" to "เสียง",
+            "subtitle" to "คำบรรยาย",
+            "subtitles" to "คำบรรยาย",
+            "brightness" to "ความสว่าง",
+            "notification" to "การแจ้งเตือน",
+            "notifications" to "การแจ้งเตือน",
+            "privacy" to "ความเป็นส่วนตัว",
+            "permission" to "การอนุญาต",
+            "permissions" to "การอนุญาต",
+            "subscription" to "การสมัครสมาชิก",
+            "account" to "บัญชี",
+            "profile" to "โปรไฟล์",
+            "network" to "เครือข่าย",
+            "connection" to "การเชื่อมต่อ",
+            "download" to "ดาวน์โหลด",
+            "update" to "อัปเดต",
+            "install" to "ติดตั้ง",
+            "uninstall" to "ถอนการติดตั้ง",
+            "storage" to "พื้นที่จัดเก็บ",
+            "memory" to "หน่วยความจำ",
+            "battery" to "แบตเตอรี่",
             "help" to "ช่วยเหลือ",
             "info" to "ข้อมูล",
             "new" to "ใหม่",
@@ -203,14 +418,14 @@ class ScreenTranslatorService : Service() {
 
     private var screenWidth = 1080
     private var screenHeight = 2400
-    private var captureWidth = 864
-    private var captureHeight = 1920
+    private var captureWidth = 648
+    private var captureHeight = 1440
 
     private var mode = "tap"
     private var bgStyle = "auto"
     private var bgOpacity = 0.95f
     private var fontScale = 1.0f
-    private var autoIntervalMs = 2000L
+    private var autoIntervalMs = 500L
 
     private var isAutoPaused = false
     private var isModelReady = false
@@ -228,15 +443,26 @@ class ScreenTranslatorService : Service() {
     @Volatile
     private var controlBarScreenRect = Rect()
 
+    @Volatile
+    private var lastCleanCaptureElapsedMs = 0L
+
+    @Volatile
+    private var consecutiveEmptyFrames = 0
+
     private val translationCache = ConcurrentHashMap<String, String>()
 
     private val autoScanRunnable = object : Runnable {
         override fun run() {
-            if (!isRunning || mode != "auto") return
-            if (!isAutoPaused && isModelReady && !isScanning.get()) {
-                triggerFullScreenTranslation(forceRefresh = false)
+            if (!isRunning || mode != "auto" || isAutoPaused) return
+            if (!isModelReady) {
+                scheduleNextAutoScan(500L)
+                return
             }
-            mainHandler.postDelayed(this, autoIntervalMs)
+            if (isScanning.get()) {
+                scheduleNextAutoScan(autoIntervalMs)
+                return
+            }
+            triggerFullScreenTranslation(forceRefresh = false)
         }
     }
 
@@ -334,24 +560,31 @@ class ScreenTranslatorService : Service() {
             bgStyle = json.optString("bgStyle", bgStyle)
             bgOpacity = json.optDouble("bgOpacity", bgOpacity.toDouble()).toFloat().coerceIn(0.6f, 1f)
             fontScale = json.optDouble("fontScale", fontScale.toDouble()).toFloat().coerceIn(0.75f, 1.3f)
-            autoIntervalMs = json.optLong("intervalMs", autoIntervalMs).coerceIn(1200L, 5000L)
+            autoIntervalMs = json.optLong("intervalMs", autoIntervalMs).coerceIn(100L, 5000L)
             overlayView?.fontScaleFactor = fontScale
             refreshModeSchedule()
         } catch (_: Exception) {}
+    }
+
+    private fun scheduleNextAutoScan(delayMs: Long) {
+        mainHandler.removeCallbacks(autoScanRunnable)
+        if (isRunning && mode == "auto" && !isAutoPaused) {
+            mainHandler.postDelayed(autoScanRunnable, delayMs.coerceAtLeast(100L))
+        }
     }
 
     private fun refreshModeSchedule() {
         mainHandler.removeCallbacks(autoScanRunnable)
         updateActionButtonLabel(false)
         if (isRunning && mode == "auto" && !isAutoPaused) {
-            mainHandler.postDelayed(autoScanRunnable, 500L)
+            scheduleNextAutoScan(min(autoIntervalMs, 300L))
         }
     }
 
     private fun updateActionButtonLabel(busy: Boolean) {
         mainHandler.post {
             actionButton?.text = when {
-                busy -> "..."
+                busy && mode != "auto" -> "..."
                 mode == "auto" -> if (isAutoPaused) "พัก" else "ออโต้"
                 else -> "แปล"
             }
@@ -360,7 +593,10 @@ class ScreenTranslatorService : Service() {
 
     private fun setupFullScreenOverlay() {
         if (overlayView != null) return
-        val view = InPlaceOverlayView(this).apply { fontScaleFactor = fontScale }
+        val view = InPlaceOverlayView(this).apply {
+            fontScaleFactor = fontScale
+            setLayerType(View.LAYER_TYPE_HARDWARE, null)
+        }
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,
@@ -502,9 +738,14 @@ class ScreenTranslatorService : Service() {
 
     private fun clearOverlayState() {
         hasActiveOverlayBlocks = false
+        consecutiveEmptyFrames = 0
         lastCleanSignature = null
         lastOverlayBitmapRects = emptyList()
-        mainHandler.post { overlayView?.clearBlocks() }
+        mainHandler.post {
+            overlayView?.alpha = 1f
+            overlayView?.visibility = View.VISIBLE
+            overlayView?.clearBlocks()
+        }
     }
 
     @Suppress("DEPRECATION")
@@ -519,7 +760,7 @@ class ScreenTranslatorService : Service() {
         }
         screenWidth = rawW.coerceAtLeast(1)
         screenHeight = rawH.coerceAtLeast(1)
-        val scale = min(1f, 1920f / max(screenWidth, screenHeight))
+        val scale = min(1f, 1440f / max(screenWidth, screenHeight))
         return (((screenWidth * scale).toInt() / 2) * 2).coerceAtLeast(2) to
             (((screenHeight * scale).toInt() / 2) * 2).coerceAtLeast(2)
     }
@@ -537,7 +778,7 @@ class ScreenTranslatorService : Service() {
         val (w, h) = computeCaptureDimensions()
         captureWidth = w
         captureHeight = h
-        imageReader = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 2)
+        imageReader = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 3)
         virtualDisplay = mediaProjection?.createVirtualDisplay(
             "ScreenTranslatorV2Display",
             w,
@@ -557,7 +798,7 @@ class ScreenTranslatorService : Service() {
             captureWidth = w
             captureHeight = h
             val oldReader = imageReader
-            val newReader = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 2)
+            val newReader = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 3)
             imageReader = newReader
             virtualDisplay?.resize(w, h, resources.displayMetrics.densityDpi)
             virtualDisplay?.surface = newReader.surface
@@ -566,6 +807,7 @@ class ScreenTranslatorService : Service() {
     }
 
     private fun triggerFullScreenTranslation(forceRefresh: Boolean) {
+        if (!isRunning) return
         if (!isScanning.compareAndSet(false, true)) return
         val handler = captureHandler
         if (handler == null) {
@@ -575,11 +817,11 @@ class ScreenTranslatorService : Service() {
 
         if (forceRefresh) {
             updateActionButtonLabel(true)
-            beginCleanCapture()
+            beginCleanCapture(forceRefresh = true)
             return
         }
 
-        // โหมดออโต้: ตรวจจับก่อนว่าหน้าจอเปลี่ยนจริงหรือไม่ โดยไม่ซ่อนคำแปลเดิม (ไม่กระพริบ)
+        // โหมดออโต้: ตรวจจับความเปลี่ยนแปลงก่อนโดยไม่ซ่อนคำแปล (นิ่งสนิท ไม่กระพริบ)
         if (hasActiveOverlayBlocks) {
             handler.post {
                 val probeImage = try {
@@ -592,25 +834,31 @@ class ScreenTranslatorService : Service() {
                     return@post
                 }
                 val probeSig = extractSignatureFromImage(probeImage)
-                probeImage.close()
+                try { probeImage.close() } catch (_: Exception) {}
                 val prevSig = lastCleanSignature
                 if (probeSig != null && prevSig != null && !isScreenChanged(probeSig, prevSig)) {
                     finishScan()
                     return@post
                 }
-                beginCleanCapture()
+                val now = SystemClock.elapsedRealtime()
+                if (now - lastCleanCaptureElapsedMs < MIN_CLEAN_CAPTURE_GAP_MS) {
+                    finishScan()
+                    return@post
+                }
+                beginCleanCapture(forceRefresh = false)
             }
         } else {
-            beginCleanCapture()
+            beginCleanCapture(forceRefresh = false)
         }
     }
 
-    private fun beginCleanCapture() {
+    private fun beginCleanCapture(forceRefresh: Boolean) {
         val handler = captureHandler
         if (handler == null) {
             finishScan()
             return
         }
+        lastCleanCaptureElapsedMs = SystemClock.elapsedRealtime()
         val needHide = hasActiveOverlayBlocks
         if (needHide) {
             handler.post {
@@ -618,27 +866,36 @@ class ScreenTranslatorService : Service() {
                     imageReader?.acquireLatestImage()?.close()
                 } catch (_: Exception) {}
                 mainHandler.post {
-                    overlayView?.visibility = View.INVISIBLE
-                    handler.postDelayed({ grabFrameAndProcess(retriesLeft = 4, wasHidden = true) }, 45L)
+                    overlayView?.alpha = 0f
+                    handler.postDelayed(
+                        { grabFrameAndProcess(retriesLeft = 4, wasHidden = true, forceRefresh = forceRefresh) },
+                        28L
+                    )
                 }
             }
         } else {
             handler.post {
-                grabFrameAndProcess(retriesLeft = 3, wasHidden = false)
+                grabFrameAndProcess(retriesLeft = 3, wasHidden = false, forceRefresh = forceRefresh)
             }
         }
     }
 
-    private fun grabFrameAndProcess(retriesLeft: Int, wasHidden: Boolean) {
+    private fun grabFrameAndProcess(retriesLeft: Int, wasHidden: Boolean, forceRefresh: Boolean) {
+        if (!isRunning) {
+            if (wasHidden) restoreOverlayVisibility()
+            finishScan()
+            return
+        }
+
         val image = try {
             imageReader?.acquireLatestImage()
         } catch (_: Exception) {
             null
         }
+
         if (image == null) {
             if (retriesLeft > 0) {
                 if (!wasHidden && retriesLeft == 3) {
-                    // กระตุ้นเฟรมแบบมองไม่เห็นด้วยตาเปล่าสำหรับหน้าจอนิ่ง
                     mainHandler.post {
                         val bar = controlBarView
                         if (bar != null) {
@@ -646,8 +903,11 @@ class ScreenTranslatorService : Service() {
                         }
                     }
                 }
-                val delayMs = if (wasHidden) 25L else 40L
-                captureHandler?.postDelayed({ grabFrameAndProcess(retriesLeft - 1, wasHidden) }, delayMs)
+                val delayMs = if (wasHidden) 18L else 30L
+                captureHandler?.postDelayed(
+                    { grabFrameAndProcess(retriesLeft - 1, wasHidden, forceRefresh) },
+                    delayMs
+                )
             } else {
                 if (wasHidden) restoreOverlayVisibility()
                 finishScan()
@@ -671,10 +931,10 @@ class ScreenTranslatorService : Service() {
         } catch (_: Exception) {
             null
         } finally {
-            image.close()
+            try { image.close() } catch (_: Exception) {}
         }
 
-        // แสดงคำแปลเดิมกลับคืนทันทีหลังจับภาพเสร็จ เพื่อให้ไม่กระพริบระหว่างรอแปล
+        // คืนความชัดเจนของคำแปลทันทีหลังจับภาพเสร็จ (ลดจังหวะกระพริบให้สั้นที่สุด)
         if (wasHidden) {
             restoreOverlayVisibility()
         }
@@ -682,7 +942,7 @@ class ScreenTranslatorService : Service() {
         val recognizer = textRecognizer
         val mlTranslator = translator
         if (bitmap == null || recognizer == null || mlTranslator == null) {
-            bitmap?.recycle()
+            safeRecycle(bitmap)
             finishScan()
             return
         }
@@ -690,6 +950,7 @@ class ScreenTranslatorService : Service() {
         val cleanSignature = extractSignatureFromBitmap(bitmap)
         val scaleX = screenWidth.toFloat() / bitmap.width.toFloat()
         val scaleY = screenHeight.toFloat() / bitmap.height.toFloat()
+        val barRect = controlBarScreenRect
 
         recognizer.process(InputImage.fromBitmap(bitmap, 0))
             .addOnSuccessListener { visionText ->
@@ -705,6 +966,7 @@ class ScreenTranslatorService : Service() {
                             box.right * scaleX,
                             box.bottom * scaleY
                         )
+                        if (barRect.contains(rect.centerX().toInt(), rect.centerY().toInt())) continue
                         val (bg, fg) = resolveBlockColors(bitmap, box)
                         detected.add(
                             DetectedBlock(
@@ -718,20 +980,28 @@ class ScreenTranslatorService : Service() {
                         )
                     }
                 }
-                bitmap.recycle()
+                safeRecycle(bitmap)
                 lastCleanSignature = cleanSignature
 
                 if (detected.isEmpty()) {
-                    hasActiveOverlayBlocks = false
-                    lastOverlayBitmapRects = emptyList()
-                    mainHandler.post { overlayView?.clearBlocks() }
+                    consecutiveEmptyFrames++
+                    if (forceRefresh || consecutiveEmptyFrames >= 2) {
+                        hasActiveOverlayBlocks = false
+                        lastOverlayBitmapRects = emptyList()
+                        mainHandler.post { overlayView?.clearBlocks() }
+                    }
                     finishScan()
                 } else {
+                    consecutiveEmptyFrames = 0
                     translateDetectedBlocks(mlTranslator, detected)
                 }
             }
             .addOnFailureListener {
-                bitmap.recycle()
+                safeRecycle(bitmap)
+                finishScan()
+            }
+            .addOnCanceledListener {
+                safeRecycle(bitmap)
                 finishScan()
             }
     }
@@ -740,7 +1010,7 @@ class ScreenTranslatorService : Service() {
         val lines = block.lines
         if (lines.isEmpty()) {
             val box = block.boundingBox ?: return emptyList()
-            val text = block.text.replace("\n", " ").replace(Regex("\\s+"), " ").trim()
+            val text = block.text.replace("\n", " ").replace(MULTI_SPACE_REGEX, " ").trim()
             return if (text.isNotEmpty()) listOf(GroupedText(box, text, 1)) else emptyList()
         }
 
@@ -768,7 +1038,8 @@ class ScreenTranslatorService : Service() {
 
                 val similarHeight = (maxH / minH) <= 1.55f
                 val closeVertically = vGap >= -minH * 0.3f && vGap <= maxH * 0.75f
-                val alignedHorizontally = horizontalOverlap > minW * 0.25f || abs(prevBox.left - box.left) <= maxH * 1.5f
+                val alignedHorizontally =
+                    horizontalOverlap > minW * 0.25f || abs(prevBox.left - box.left) <= maxH * 1.5f
                 val prevWords = prevLine.text.trim().split(Regex("\\s+")).size
                 val currWords = line.text.trim().split(Regex("\\s+")).size
                 val looksLikeParagraph = prevWords >= 2 || currWords >= 2
@@ -787,7 +1058,7 @@ class ScreenTranslatorService : Service() {
                 union.union(grp[i].boundingBox!!)
             }
             val joined = grp.joinToString(" ") { it.text.trim() }
-                .replace(Regex("\\s+"), " ")
+                .replace(MULTI_SPACE_REGEX, " ")
                 .trim()
             GroupedText(union, joined, grp.size.coerceAtLeast(1))
         }
@@ -811,7 +1082,7 @@ class ScreenTranslatorService : Service() {
                 }
                 if (remaining.decrementAndGet() == 0) {
                     val finalBlocks = results.filterNotNull()
-                    val padPx = 14
+                    val padPx = 12
                     lastOverlayBitmapRects = finalBlocks.map { b ->
                         Rect(
                             (b.bitmapBox.left - padPx).coerceAtLeast(0),
@@ -835,7 +1106,7 @@ class ScreenTranslatorService : Service() {
         rawText: String,
         onDone: (String) -> Unit
     ) {
-        val trimmed = rawText.trim()
+        val trimmed = cleanOcrArtifacts(rawText)
         if (trimmed.isEmpty()) {
             onDone("")
             return
@@ -847,24 +1118,43 @@ class ScreenTranslatorService : Service() {
             return
         }
 
-        val prepared = normalizeForTranslation(trimmed)
+        // 1) เช็กวลี/สำนวนที่พบบ่อยก่อน เพื่อแปลเป็นภาษาไทยธรรมชาติทันที
+        val normalizedKey = trimmed.lowercase(Locale.US).trimEnd('.', '!', '?', ' ')
+        val exactNatural = EXACT_PHRASE_THAI[normalizedKey]
+        if (exactNatural != null) {
+            putCache(trimmed, exactNatural)
+            onDone(exactNatural)
+            return
+        }
+
+        // 2) เช็กคำเดี่ยวในพจนานุกรมคำศัพท์เกม/แอป
+        val directWord = COMMON_WORD_FALLBACK[normalizedKey]
+        if (directWord != null) {
+            putCache(trimmed, directWord)
+            onDone(directWord)
+            return
+        }
+
+        // 3) แปลงสำนวน คำย่อ และคำสแลงให้เข้าใจง่ายก่อนส่งเข้า ML Kit
+        val prepared = simplifyIdiomsAndCase(trimmed)
         mlTranslator.translate(prepared)
             .addOnSuccessListener { firstResult ->
-                val cleaned = firstResult.trim()
+                val cleaned = polishThaiText(firstResult)
                 if (cleaned.isNotEmpty() && !ENGLISH_WORD_REGEX.containsMatchIn(cleaned)) {
                     putCache(trimmed, cleaned)
                     onDone(cleaned)
                 } else {
                     val base = if (cleaned.isNotEmpty()) cleaned else trimmed
                     translateRemainingEnglishWords(mlTranslator, base) { finalText ->
-                        putCache(trimmed, finalText)
-                        onDone(finalText)
+                        val polished = polishThaiText(finalText)
+                        putCache(trimmed, polished)
+                        onDone(polished)
                     }
                 }
             }
             .addOnFailureListener {
                 translateRemainingEnglishWords(mlTranslator, trimmed) { finalText ->
-                    onDone(finalText)
+                    onDone(polishThaiText(finalText))
                 }
             }
     }
@@ -892,10 +1182,7 @@ class ScreenTranslatorService : Service() {
                 var updated = text
                 for ((orig, th) in replacements) {
                     if (th.isNotBlank() && !th.equals(orig, ignoreCase = true)) {
-                        updated = updated.replace(
-                            Regex("\\b${Regex.escape(orig)}\\b"),
-                            Regex.escapeReplacement(th)
-                        )
+                        updated = Regex("\\b${Regex.escape(orig)}\\b").replace(updated) { th }
                     }
                 }
                 onDone(updated)
@@ -912,7 +1199,7 @@ class ScreenTranslatorService : Service() {
             }
 
             val fallback = COMMON_WORD_FALLBACK[lower]
-            if (lower.length == 1 && fallback != null) {
+            if (fallback != null) {
                 replacements[word] = fallback
                 putCache(lower, fallback)
                 finishToken()
@@ -921,18 +1208,10 @@ class ScreenTranslatorService : Service() {
 
             mlTranslator.translate(lower)
                 .addOnSuccessListener { th ->
-                    val cleanTh = th.trim()
+                    val cleanTh = polishThaiText(th)
                     if (cleanTh.isNotEmpty() && !cleanTh.equals(lower, ignoreCase = true)) {
                         replacements[word] = cleanTh
                         putCache(lower, cleanTh)
-                    } else if (fallback != null) {
-                        replacements[word] = fallback
-                        putCache(lower, fallback)
-                    }
-                }
-                .addOnFailureListener {
-                    if (fallback != null) {
-                        replacements[word] = fallback
                     }
                 }
                 .addOnCompleteListener {
@@ -941,22 +1220,49 @@ class ScreenTranslatorService : Service() {
         }
     }
 
-    private fun normalizeForTranslation(text: String): String {
+    private fun cleanOcrArtifacts(raw: String): String {
+        return raw
+            .replace('’', '\'')
+            .replace('‘', '\'')
+            .replace('“', '"')
+            .replace('”', '"')
+            .replace(MULTI_SPACE_REGEX, " ")
+            .trim()
+    }
+
+    private fun simplifyIdiomsAndCase(text: String): String {
         var upper = 0
         var lower = 0
         for (ch in text) {
             if (ch in 'A'..'Z') upper++
             else if (ch in 'a'..'z') lower++
         }
-        return if (upper >= 2 && lower == 0) {
+        var processed = if (upper >= 2 && lower == 0) {
             text.lowercase(Locale.US)
         } else {
             text
         }
+        for ((pattern, replacement) in IDIOM_SIMPLIFY_RULES) {
+            processed = pattern.replace(processed) { replacement }
+        }
+        return processed
+    }
+
+    private fun polishThaiText(text: String): String {
+        var result = text.trim()
+        if (result.isEmpty()) return ""
+        for ((awkward, natural) in THAI_POLISH_RULES) {
+            if (result.contains(awkward)) {
+                result = result.replace(awkward, natural)
+            }
+        }
+        result = SPACE_BEFORE_PUNCT_REGEX.replace(result, "$1")
+        result = MULTI_SPACE_REGEX.replace(result, " ")
+        return result.trim()
     }
 
     private fun putCache(key: String, value: String) {
-        if (translationCache.size > 600) {
+        if (translationCache.size > 800) {
             translationCache.clear()
         }
         translationCache[key] = value
@@ -1113,12 +1419,26 @@ class ScreenTranslatorService : Service() {
     }
 
     private fun restoreOverlayVisibility() {
-        mainHandler.post { overlayView?.visibility = View.VISIBLE }
+        mainHandler.post {
+            overlayView?.alpha = 1f
+            overlayView?.visibility = View.VISIBLE
+        }
     }
 
     private fun finishScan() {
         isScanning.set(false)
         updateActionButtonLabel(false)
+        if (isRunning && mode == "auto" && !isAutoPaused) {
+            scheduleNextAutoScan(autoIntervalMs)
+        }
+    }
+
+    private fun safeRecycle(bitmap: Bitmap?) {
+        try {
+            if (bitmap != null && !bitmap.isRecycled) {
+                bitmap.recycle()
+            }
+        } catch (_: Exception) {}
     }
 
     private fun releaseCaptureResources() {
@@ -1133,6 +1453,7 @@ class ScreenTranslatorService : Service() {
     override fun onDestroy() {
         isRunning = false
         hasActiveOverlayBlocks = false
+        consecutiveEmptyFrames = 0
         lastCleanSignature = null
         lastOverlayBitmapRects = emptyList()
         translationCache.clear()
@@ -1176,9 +1497,10 @@ class ScreenTranslatorService : Service() {
             }
 
         fun updateBlocks(newBlocks: List<TranslatedBlock>) {
-            if (isSameBlocks(blocks, newBlocks)) return
+            val stabilized = stabilizeBlocks(blocks, newBlocks)
+            if (isSameBlocks(blocks, stabilized)) return
             blocks.clear()
-            blocks.addAll(newBlocks)
+            blocks.addAll(stabilized)
             invalidate()
         }
 
@@ -1188,16 +1510,39 @@ class ScreenTranslatorService : Service() {
             invalidate()
         }
 
+        // ล็อกตำแหน่งเดิมหากข้อความเหมือนเดิมและกล่องขยับเพียงเล็กน้อย ป้องกันตัวหนังสือสั่น
+        private fun stabilizeBlocks(
+            oldList: List<TranslatedBlock>,
+            newList: List<TranslatedBlock>
+        ): List<TranslatedBlock> {
+            if (oldList.isEmpty()) return newList
+            val tolerance = dp(12).toFloat()
+            return newList.map { curr ->
+                val match = oldList.firstOrNull { prev ->
+                    prev.thaiText == curr.thaiText &&
+                        abs(prev.screenRect.left - curr.screenRect.left) <= tolerance &&
+                        abs(prev.screenRect.top - curr.screenRect.top) <= tolerance &&
+                        abs(prev.screenRect.right - curr.screenRect.right) <= tolerance &&
+                        abs(prev.screenRect.bottom - curr.screenRect.bottom) <= tolerance
+                }
+                if (match != null) {
+                    curr.copy(screenRect = RectF(match.screenRect), bgColor = match.bgColor, textColor = match.textColor)
+                } else {
+                    curr
+                }
+            }
+        }
+
         private fun isSameBlocks(a: List<TranslatedBlock>, b: List<TranslatedBlock>): Boolean {
             if (a.size != b.size) return false
             for (i in a.indices) {
                 val x = a[i]
                 val y = b[i]
                 if (x.thaiText != y.thaiText) return false
-                if (abs(x.screenRect.left - y.screenRect.left) > 6f ||
-                    abs(x.screenRect.top - y.screenRect.top) > 6f ||
-                    abs(x.screenRect.right - y.screenRect.right) > 6f ||
-                    abs(x.screenRect.bottom - y.screenRect.bottom) > 6f
+                if (abs(x.screenRect.left - y.screenRect.left) > 4f ||
+                    abs(x.screenRect.top - y.screenRect.top) > 4f ||
+                    abs(x.screenRect.right - y.screenRect.right) > 4f ||
+                    abs(x.screenRect.bottom - y.screenRect.bottom) > 4f
                 ) {
                     return false
                 }
@@ -1221,11 +1566,11 @@ class ScreenTranslatorService : Service() {
                 val bottom = (block.screenRect.bottom + pad).coerceAtMost(height.toFloat())
 
                 textPaint.color = block.textColor
-                var sizePx = ((block.screenRect.height() / block.lineCount.coerceAtLeast(1)) * 0.72f * fontScaleFactor)
-                    .coerceIn(minTextPx, maxTextPx)
+                var sizePx =
+                    ((block.screenRect.height() / block.lineCount.coerceAtLeast(1)) * 0.72f * fontScaleFactor)
+                        .coerceIn(minTextPx, maxTextPx)
                 textPaint.textSize = sizePx
 
-                // ขยายความกว้างกล่องเล็กน้อยสำหรับคำสั้น 1 บรรทัด (เช่น OK, On, Go) เพื่อไม่ให้คำไทยโดนตัดบรรทัด
                 if (block.lineCount == 1) {
                     val neededW = textPaint.measureText(block.thaiText) + pad * 2.5f
                     val currentW = right - left
