@@ -26,6 +26,7 @@ import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import org.json.JSONObject
+import java.util.Locale
 import kotlin.math.roundToInt
 
 class MainActivity : Activity() {
@@ -40,7 +41,7 @@ class MainActivity : Activity() {
     private var bgStyle = "auto"
     private var bgOpacity = 0.95f
     private var fontScale = 1.0f
-    private var autoIntervalMs = 2000L
+    private var autoIntervalMs = 500L
 
     private lateinit var statusText: TextView
     private lateinit var toggleButton: Button
@@ -167,22 +168,29 @@ class MainActivity : Activity() {
         }
         root.addView(cardContainer(fontSeek), marginParams(bottom = dp(14)))
 
-        // รอบเวลาแปลอัตโนมัติ (1.2 - 5.0 วินาที)
-        val intervalLabel = sectionLabel("รอบเวลาแปลอัตโนมัติ: ${String.format("%.1f", autoIntervalMs / 1000f)} วินาที")
+        // รอบเวลาแปลอัตโนมัติ (0.1 - 5.0 วินาที)
+        val intervalLabel = sectionLabel(
+            "รอบเวลาแปลอัตโนมัติ: ${String.format(Locale.US, "%.1f", autoIntervalMs / 1000f)} วินาที"
+        )
         root.addView(intervalLabel)
         val intervalSeek = SeekBar(this).apply {
-            max = 38
-            progress = ((autoIntervalMs - 1200L) / 100L).toInt().coerceIn(0, 38)
+            max = 49
+            progress = ((autoIntervalMs - 100L) / 100L).toInt().coerceIn(0, 49)
             setOnSeekBarChangeListener(simpleSeekListener { p ->
-                autoIntervalMs = 1200L + (p * 100L)
-                intervalLabel.text = "รอบเวลาแปลอัตโนมัติ: ${String.format("%.1f", autoIntervalMs / 1000f)} วินาที"
+                autoIntervalMs = 100L + (p * 100L)
+                intervalLabel.text =
+                    "รอบเวลาแปลอัตโนมัติ: ${String.format(Locale.US, "%.1f", autoIntervalMs / 1000f)} วินาที"
                 sendConfigUpdate()
             })
         }
         root.addView(cardContainer(intervalSeek), marginParams(bottom = dp(18)))
 
         val hint = TextView(this).apply {
-            text = "วิธีใช้งาน:\n• กดปุ่ม \"เริ่มแปลหน้าจอ\" และอนุญาตสิทธิ์แสดงทับแอปอื่น + บันทึกหน้าจอ\n• ลากปุ่ม ≡ เพื่อย้ายตำแหน่งปุ่มลอย\n• แตะ ✕ เพื่อล้างคำแปล หรือกดค้าง ✕ เพื่อปิดปุ่มลอย"
+            text = "วิธีใช้งาน:\n" +
+                "• กดปุ่ม \"เริ่มแปลหน้าจอ\" และอนุญาตสิทธิ์แสดงทับแอปอื่น + บันทึกหน้าจอ\n" +
+                "• ลากปุ่ม ≡ เพื่อย้ายตำแหน่งปุ่มลอย\n" +
+                "• ในโหมดออโต้ กดค้างที่ปุ่ม \"ออโต้\" เพื่อบังคับแปลหน้าจอทันที\n" +
+                "• แตะ ✕ เพื่อล้างคำแปล หรือกดค้าง ✕ เพื่อปิดปุ่มลอย"
             setTextColor(Color.parseColor("#94A3B8"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             setLineSpacing(dp(4).toFloat(), 1f)
@@ -297,7 +305,7 @@ class MainActivity : Activity() {
         bgStyle = prefs.getString("bgStyle", "auto") ?: "auto"
         bgOpacity = prefs.getFloat("bgOpacity", 0.95f).coerceIn(0.6f, 1f)
         fontScale = prefs.getFloat("fontScale", 1.0f).coerceIn(0.75f, 1.3f)
-        autoIntervalMs = prefs.getLong("intervalMs", 2000L).coerceIn(1200L, 5000L)
+        autoIntervalMs = prefs.getLong("intervalMs", 500L).coerceIn(100L, 5000L)
     }
 
     private fun savePrefs() {
